@@ -1,0 +1,555 @@
+-- GILZX HUB LITE v4 | LocalScript (versi ringan untuk HP kentang)
+-- Letakkan di: StarterPlayer > StarterPlayerScripts
+local Players = game:GetService("Players")
+local RS = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local Lighting = game:GetService("Lighting")
+local TS = game:GetService("TweenService")
+local LP = Players.LocalPlayer
+local PG = LP:WaitForChild("PlayerGui")
+local PASSWORD = "GILZXHUB"
+local KILLER = {"killer"}
+local SURVI = {"survivor", "survi"}
+local GEN_KEY = "generator"
+local GEN_MAX = 100
+local GEN_VALUE_NAME = nil -- nama persis, contoh "Progress"
+local GEN_SCALE = "auto" -- "auto", 1 (0-1), atau 100 (0-GEN_MAX)
+local GEN_LABEL_H = 1 -- 0 = tengah badan, 1 = permukaan atas
+local GEN_LABEL_UP = 0.3 -- jarak di atas badan (stud), boleh negatif
+local ESP_INTERVAL = 0.7 -- detik antar update ESP (makin besar makin ringan)
+local GAMBAR_ID = "" -- "rbxassetid://ANGKA" jika diupload ke Roblox
+local GAMBAR_URL = "https://raw.githubusercontent.com/vsksvskxbdksksv-ops/GILZXHUBV2/main/gilzx.jpg" -- khusus executor
+local EFEK = true -- false = tanpa efek (lebih ringan)
+local C_K, C_S = Color3.fromRGB(255, 0, 0), Color3.fromRGB(0, 120, 255)
+local C_GEN, C_OK = Color3.fromRGB(255, 220, 0), Color3.fromRGB(0, 255, 60)
+local PROG = {"progress", "percent", "repair"}
+local DONE = {"completed", "done", "repaired", "finished"}
+local MAXW = {"max", "total", "goal", "required", "need"}
+local EXC = {"speed", "rate", "time", "cooldown", "skill", "multiplier", "player",
+"count", "user", "worker", "people", "num", "amount", "repairing", "level"}
+local State = {
+ESPKiller = false, ESPSurvi = false, ESPGen = false, FullBright = false,
+Stretch = false, StretchVal = 0.75, CamUp = false, CamHeight = 4,
+AntiStun = false, AntiSlow = false, MinSpeed = 16,
+}
+local UI = {
+unlocked = false, panelOpen = false,
+panelPos = UDim2.new(0.5, -150, 0.5, -215), logoPos = UDim2.new(0, 15, 0.5, -25),
+}
+local function C(r,g,b) return Color3.fromRGB(r,g,b) end
+local W=C(255,255,255)
+local GB=Enum.Font.GothamBold
+local function mk(class,props,parent)
+local o=Instance.new(class)
+for k,v in pairs(props) do o[k]=v end
+o.Parent=parent
+return o
+end
+local function rnd(o,r) mk("UICorner",{CornerRadius=UDim.new(0,r or 8)},o) end
+local function has(t,list)
+t=string.lower(tostring(t or ""))
+for _,w in ipairs(list) do
+if string.find(t,w,1,true) then return true end
+end
+return false
+end
+local function roleText(p)
+local t=p.Team and p.Team.Name or ""
+local a=p:GetAttribute("Role") or ""
+local c=p.Character and p.Character:GetAttribute("Role") or ""
+return t .. " " .. tostring(a) .. " " .. tostring(c)
+end
+local function isK(p) return has(roleText(p),KILLER) end
+local function isS(p)
+local r=roleText(p)
+return not has(r,KILLER) and has(r,SURVI)
+end
+local hls={}
+local function setHL(t,color,on)
+local h=hls[t]
+if on then
+if not h or not h.Parent then
+h=mk("Highlight",{Name="GZ_ESP",DepthMode=Enum.HighlightDepthMode.AlwaysOnTop,
+FillTransparency=0.5,OutlineTransparency=0,Adornee=t},t)
+hls[t]=h
+end
+h.FillColor=color
+h.OutlineColor=color
+elseif h then
+h:Destroy()
+hls[t]=nil
+end
+end
+local function isGen(n)
+n=string.lower(n)
+return string.find(n,GEN_KEY,1,true)~=nil or n=="gen" or string.match(n,"^gen[%d_%s%-]")~=nil
+end
+local gens,lastScan={},0
+local function scan()
+local found,set={},{}
+for _,d in ipairs(workspace:GetDescendants()) do
+if (d:IsA("Model") or d:IsA("BasePart")) and isGen(d.Name) then
+local k=0
+for _,c in ipairs(d:GetChildren()) do
+if c:IsA("Model") and isGen(c.Name) then k += 1 end
+end
+if k<2 then found[#found+1]=d; set[d]=true end
+end
+end
+gens={}
+for _,d in ipairs(found) do
+local p,nest=d.Parent,false
+while p do
+if set[p] then nest=true break end
+p=p.Parent
+end
+if not nest then gens[#gens+1]=d end
+end
+end
+local cache,frac={},{}
+local function refreshGen(m)
+local nums,bools={},{}
+local function add(i)
+for a,v in pairs(i:GetAttributes()) do
+if type(v)=="number" then nums[#nums+1]={inst=i,attr=a,name=a}
+elseif type(v)=="boolean" and has(a,DONE) then bools[#bools+1]={inst=i,attr=a} end
+end
+end
+add(m)
+for _,d in ipairs(m:GetDescendants()) do
+add(d)
+if d:IsA("NumberValue") or d:IsA("IntValue") then
+nums[#nums+1]={inst=d,name=d.Name}
+elseif d:IsA("BoolValue") and has(d.Name,DONE) then
+bools[#bools+1]={inst=d}
+end
+end
+local best,bs,mx
+local forced=GEN_VALUE_NAME and string.lower(GEN_VALUE_NAME)
+for _,r in ipairs(nums) do
+local n=string.lower(r.name)
+if has(n,MAXW) then mx=r
+elseif forced and n==forced then best,bs=r,100
+elseif not has(n,EXC) then
+local s=has(n,{"progress","percent"}) and 3 or (has(n,PROG) and 1 or 0)
+if s>0 and (not best or s>bs) then best,bs=r,s end
+end
+end
+if not best then
+local cands={}
+for _,r in ipairs(nums) do
+local n=string.lower(r.name)
+if not has(n,EXC) and not has(n,MAXW) then cands[#cands+1]=r end
+end
+if #cands==1 then best=cands[1] end
+end
+local c={best=best,maxr=mx,bools=bools,t=os.clock()}
+cache[m]=c
+return c
+end
+local function rd(r)
+if r.attr then return r.inst:GetAttribute(r.attr) end
+return r.inst.Value
+end
+local function genInfo(m)
+local c=cache[m]
+if not c or os.clock() - c.t>5 then c=refreshGen(m) end
+for _,r in ipairs(c.bools) do
+if rd(r)==true then return 100,true end
+end
+local pct
+if c.best then
+local cur=rd(c.best)
+if type(cur)=="number" then
+local mx=c.maxr and rd(c.maxr)
+if type(mx)=="number" and mx>0 then pct=cur/mx*100
+elseif GEN_SCALE==1 then pct=cur*100
+elseif GEN_SCALE==100 then pct=cur/GEN_MAX*100
+else
+if cur>0 and cur<1 then frac[m]=true end
+if frac[m] and cur<=1 then pct=cur*100 else pct=cur/GEN_MAX*100 end
+end
+pct=math.clamp(math.floor(pct+0.5),0,100)
+end
+end
+return pct,pct~=nil and pct>=100
+end
+local labels={}
+local function bodyPart(m)
+if m:IsA("BasePart") then return m end
+local best,bv=nil,0
+for _,d in ipairs(m:GetDescendants()) do
+if d:IsA("BasePart") and d.Transparency<0.9 then
+local v=d.Size.X*d.Size.Y*d.Size.Z
+if v>bv then best,bv=d,v end
+end
+end
+return best or m:FindFirstChildWhichIsA("BasePart",true)
+end
+local function setLabel(m,on,pct,done)
+local e=labels[m]
+if not on then
+if e then e.gui:Destroy(); labels[m]=nil end
+return
+end
+if not e or not e.gui.Parent then
+local a=bodyPart(m)
+if not a then return end
+local bb=mk("BillboardGui",{Name="GZ_TXT",Adornee=a,Size=UDim2.fromOffset(120,14),
+StudsOffsetWorldSpace=Vector3.new(0,a.Size.Y/2*GEN_LABEL_H+GEN_LABEL_UP,0),
+AlwaysOnTop=true,LightInfluence=0},a)
+local lb=mk("TextLabel",{Size=UDim2.fromScale(1,1),BackgroundTransparency=1,
+Font=GB,TextSize=10,TextStrokeTransparency=0.4},bb)
+e={gui=bb,lb=lb}
+labels[m]=e
+end
+local txt=done and "Proses Gen: SELESAI" or ("Proses Gen: " .. (pct and (pct .. "%") or "..."))
+if e.txt~=txt then
+e.txt=txt
+e.lb.Text=txt
+e.lb.TextColor3=done and C_OK or C_GEN
+end
+end
+local function step()
+local wantP=State.ESPKiller or State.ESPSurvi
+if wantP or next(hls) then
+for _,p in ipairs(Players:GetPlayers()) do
+local ch=p~=LP and p.Character
+if ch then
+local k=isK(p)
+local on=wantP and ((k and State.ESPKiller) or (not k and State.ESPSurvi and isS(p)))
+setHL(ch,k and C_K or C_S,on)
+end
+end
+end
+if State.ESPGen then
+if os.clock() - lastScan>6 then lastScan=os.clock(); pcall(scan) end
+for _,g in ipairs(gens) do
+if g.Parent then
+local pct,done=genInfo(g)
+setHL(g,done and C_OK or C_GEN,true)
+setLabel(g,true,pct,done)
+end
+end
+else
+for _,g in ipairs(gens) do setHL(g,nil,false); setLabel(g,false) end
+end
+for t,h in pairs(hls) do
+if not t.Parent then h:Destroy(); hls[t]=nil end
+end
+for m,e in pairs(labels) do
+if not m.Parent or not e.gui.Parent then e.gui:Destroy(); labels[m]=nil end
+end
+end
+task.spawn(function()
+while true do
+pcall(step)
+task.wait(ESP_INTERVAL)
+end
+end)
+local orig={Brightness=Lighting.Brightness,ClockTime=Lighting.ClockTime,FogEnd=Lighting.FogEnd,
+GlobalShadows=Lighting.GlobalShadows,Ambient=Lighting.Ambient,OutdoorAmbient=Lighting.OutdoorAmbient}
+local fbConn
+local function setFB(on)
+if on and not fbConn then
+local n=0
+fbConn=RS.Heartbeat:Connect(function()
+n += 1
+if n % 20~=1 then return end
+Lighting.Brightness=2; Lighting.ClockTime=14; Lighting.FogEnd=1e6
+Lighting.GlobalShadows=false
+Lighting.Ambient=Color3.new(1,1,1); Lighting.OutdoorAmbient=Color3.new(1,1,1)
+end)
+elseif not on and fbConn then
+fbConn:Disconnect(); fbConn=nil
+for k,v in pairs(orig) do Lighting[k]=v end
+end
+end
+local stOrig
+local function setStretch(on)
+RS:UnbindFromRenderStep("GZ_STP")
+RS:UnbindFromRenderStep("GZ_ST")
+if not on then return end
+RS:BindToRenderStep("GZ_STP",Enum.RenderPriority.First.Value,function()
+local c=workspace.CurrentCamera
+if stOrig and c then c.CFrame=stOrig end
+stOrig=nil
+end)
+RS:BindToRenderStep("GZ_ST",Enum.RenderPriority.Last.Value,function()
+local c=workspace.CurrentCamera
+if not c then return end
+stOrig=c.CFrame
+c.CFrame=stOrig*CFrame.new(0,0,0,1,0,0,0,State.StretchVal,0,0,0,1)
+end)
+end
+local camOn=false
+local function applyCam()
+local h=LP.Character and LP.Character:FindFirstChildOfClass("Humanoid")
+if h then h.CameraOffset=State.CamUp and Vector3.new(0,State.CamHeight,0) or Vector3.zero end
+end
+task.spawn(function()
+while true do
+task.wait(0.3)
+if State.CamUp or camOn then applyCam(); camOn=State.CamUp end
+end
+end)
+local function antiTick()
+local h=LP.Character and LP.Character:FindFirstChildOfClass("Humanoid")
+if not h then return end
+if (State.AntiSlow and h.WalkSpeed<State.MinSpeed) or (State.AntiStun and h.WalkSpeed<1) then
+h.WalkSpeed=State.MinSpeed
+end
+if State.AntiStun then
+if h.PlatformStand then h.PlatformStand=false end
+local r=h.RootPart
+if r and r.Anchored then r.Anchored=false end
+local st=h:GetState()
+if st==Enum.HumanoidStateType.Ragdoll or st==Enum.HumanoidStateType.FallingDown
+or st==Enum.HumanoidStateType.Physics then
+h:ChangeState(Enum.HumanoidStateType.GettingUp)
+end
+end
+end
+task.spawn(function()
+while true do
+task.wait((State.AntiStun or State.AntiSlow) and 0.1 or 0.5)
+pcall(antiTick)
+end
+end)
+local function gambar()
+if GAMBAR_ID~="" then return GAMBAR_ID end
+local ok,r=pcall(function()
+if not (writefile and getcustomasset) then return nil end
+if not (isfile and isfile("gilzx_hub.jpg")) then writefile("gilzx_hub.jpg",game:HttpGet(GAMBAR_URL)) end
+return getcustomasset("gilzx_hub.jpg")
+end)
+return ok and r or nil
+end
+local function drag(handle,target,onClick,onMoved)
+handle.InputBegan:Connect(function(i)
+local t=i.UserInputType
+if t~=Enum.UserInputType.MouseButton1 and t~=Enum.UserInputType.Touch then return end
+local moved=false
+local sp=target.Position
+local st=Vector2.new(i.Position.X,i.Position.Y)
+local off=Vector2.zero
+local conn=UIS.InputChanged:Connect(function(j)
+local jt=j.UserInputType
+local d
+if jt==Enum.UserInputType.Touch then
+d=Vector2.new(j.Position.X,j.Position.Y) - st
+elseif jt==Enum.UserInputType.MouseMovement then
+off += Vector2.new(j.Delta.X,j.Delta.Y)
+d=off
+else
+return
+end
+if d.Magnitude>6 then moved=true end
+if moved then
+target.Position=UDim2.new(sp.X.Scale,sp.X.Offset+d.X,sp.Y.Scale,sp.Y.Offset+d.Y)
+if onMoved then onMoved(target.Position) end
+end
+end)
+local c2
+c2=i.Changed:Connect(function()
+if i.UserInputState==Enum.UserInputState.End then
+conn:Disconnect(); c2:Disconnect()
+if not moved and onClick then onClick() end
+end
+end)
+end)
+end
+local function buildGui()
+local gui=mk("ScreenGui",{Name="GILZXHUB_GUI",ResetOnSpawn=false,IgnoreGuiInset=true,
+DisplayOrder=2147483647,ZIndexBehavior=Enum.ZIndexBehavior.Sibling},PG)
+local logo=mk("TextButton",{Size=UDim2.fromOffset(52,52),Position=UI.logoPos,
+BackgroundColor3=C(70,30,140),Text="G",TextColor3=W,
+Font=Enum.Font.GothamBlack,TextSize=26,AutoButtonColor=false,Active=true,ZIndex=20},gui)
+rnd(logo,26)
+local panel=mk("Frame",{Size=UDim2.fromOffset(300,470),Position=UI.panelPos,
+BackgroundColor3=C(15,12,28),Visible=UI.panelOpen,Active=true},gui)
+rnd(panel,12)
+local title=mk("TextButton",{Size=UDim2.new(1,0,0,40),BackgroundColor3=C(35,20,80),
+Text="  GILZX HUB LITE  (geser di sini)",TextXAlignment=Enum.TextXAlignment.Left,
+TextColor3=W,Font=GB,TextSize=15,
+AutoButtonColor=false,Active=true},panel)
+rnd(title,12)
+local close=mk("TextButton",{Size=UDim2.fromOffset(30,30),Position=UDim2.new(1,-35,0,5),
+BackgroundColor3=C(200,50,70),Text="X",TextColor3=W,
+Font=GB,TextSize=14,ZIndex=5},title)
+rnd(close,6)
+close.MouseButton1Click:Connect(function() panel.Visible=false; UI.panelOpen=false end)
+drag(title,panel,nil,function(p) UI.panelPos=p end)
+drag(logo,logo,function() panel.Visible=not panel.Visible; UI.panelOpen=panel.Visible end,
+function(p) UI.logoPos=p end)
+local lock=mk("Frame",{Size=UDim2.new(1,0,1,-40),Position=UDim2.fromOffset(0,40),
+BackgroundTransparency=1},panel)
+mk("TextLabel",{Size=UDim2.new(1,-30,0,60),Position=UDim2.fromOffset(15,60),
+BackgroundTransparency=1,Text="Panel terkunci\nMasukkan password",
+TextColor3=C(190,170,255),Font=GB,TextSize=18},lock)
+local box=mk("TextBox",{Size=UDim2.new(1,-60,0,40),Position=UDim2.fromOffset(30,140),
+BackgroundColor3=C(30,25,55),PlaceholderText="Password...",Text="",
+TextColor3=W,Font=Enum.Font.Gotham,TextSize=16,ClearTextOnFocus=false},lock)
+rnd(box)
+local enter=mk("TextButton",{Size=UDim2.new(1,-60,0,40),Position=UDim2.fromOffset(30,195),
+BackgroundColor3=C(100,70,220),Text="MASUK",TextColor3=W,
+Font=GB,TextSize=16},lock)
+rnd(enter)
+local err=mk("TextLabel",{Size=UDim2.new(1,-30,0,24),Position=UDim2.fromOffset(15,245),
+BackgroundTransparency=1,Text="",TextColor3=C(255,90,90),Font=Enum.Font.Gotham,
+TextSize=14},lock)
+local main=mk("Frame",{Size=UDim2.new(1,0,1,-40),Position=UDim2.fromOffset(0,40),
+BackgroundTransparency=1,Visible=false},panel)
+local banner=mk("Frame",{Size=UDim2.new(1,-20,0,120),Position=UDim2.fromOffset(10,8),
+BackgroundColor3=C(10,6,25),ClipsDescendants=true},main)
+rnd(banner,10)
+mk("TextLabel",{Size=UDim2.fromScale(1,1),BackgroundTransparency=1,Text="GILZX HUB",
+TextColor3=C(170,110,255),Font=Enum.Font.GothamBlack,TextSize=26},banner)
+local img=mk("ImageLabel",{AnchorPoint=Vector2.new(0.5,0.5),Position=UDim2.fromScale(0.5,0.5),
+Size=UDim2.fromScale(1.25,1.25),BackgroundTransparency=1,ScaleType=Enum.ScaleType.Crop},banner)
+task.spawn(function()
+local a=gambar()
+if a then img.Image=a end
+end)
+if EFEK then
+local function loop(o,props,t,rev,dl)
+TS:Create(o,TweenInfo.new(t,Enum.EasingStyle.Sine,Enum.EasingDirection.InOut,-1,rev,dl or 0),props):Play()
+end
+loop(img,{Size=UDim2.fromScale(1.03,1.03)},7,true)
+local st=mk("UIStroke",{Color=C(150,90,255),Thickness=1,Transparency=0.2},banner)
+loop(st,{Thickness=3,Transparency=0.6},1.4,true)
+local sh=mk("Frame",{Size=UDim2.fromScale(0.14,1.6),Position=UDim2.fromScale(-0.3,-0.3),Rotation=20,
+BackgroundColor3=W,BackgroundTransparency=0.85,BorderSizePixel=0},banner)
+loop(sh,{Position=UDim2.fromScale(1.2,-0.3)},2.2,false,2.5)
+for i=1,6 do
+local x=math.random()
+local p=mk("Frame",{Size=UDim2.fromOffset(4,6),Position=UDim2.fromScale(x,1.1),Rotation=math.random(0,90),
+BackgroundColor3=C(210,200,255),BackgroundTransparency=0.3,BorderSizePixel=0},banner)
+TS:Create(p,TweenInfo.new(3+math.random()*3,Enum.EasingStyle.Linear,Enum.EasingDirection.Out,-1,false,math.random()*2),
+{Position=UDim2.fromScale(x - 0.2,-0.15)}):Play()
+end
+end
+local list=mk("ScrollingFrame",{Size=UDim2.new(1,-20,1,-144),Position=UDim2.fromOffset(10,136),
+BackgroundTransparency=1,ScrollBarThickness=4,CanvasSize=UDim2.new(0,0,0,0),
+AutomaticCanvasSize=Enum.AutomaticSize.Y},main)
+mk("UIListLayout",{Padding=UDim.new(0,6)},list)
+local function addToggle(text,key,cb)
+local row=mk("Frame",{Size=UDim2.new(1,-6,0,38),BackgroundColor3=C(28,22,50)},list)
+rnd(row)
+mk("TextLabel",{Size=UDim2.new(1,-80,1,0),Position=UDim2.fromOffset(10,0),
+BackgroundTransparency=1,Text=text,TextXAlignment=Enum.TextXAlignment.Left,
+TextColor3=W,Font=Enum.Font.GothamMedium,TextSize=14},row)
+local btn=mk("TextButton",{Size=UDim2.fromOffset(58,26),Position=UDim2.new(1,-66,0.5,-13),
+Font=GB,TextSize=13,TextColor3=W},row)
+rnd(btn,6)
+local function paint()
+local on=State[key]
+btn.Text=on and "ON" or "OFF"
+btn.BackgroundColor3=on and C(40,170,80) or C(170,50,60)
+end
+paint()
+btn.MouseButton1Click:Connect(function()
+State[key]=not State[key]
+paint()
+if cb then cb(State[key]) end
+pcall(step)
+end)
+end
+local function addSlider(text,key,minV,maxV,stp,fmt,onChange)
+fmt=fmt or function(v) return math.floor(v*100+0.5) .. "%" end
+local row=mk("Frame",{Size=UDim2.new(1,-6,0,62),BackgroundColor3=C(28,22,50)},list)
+rnd(row)
+local lb=mk("TextLabel",{Size=UDim2.new(1,-20,0,22),Position=UDim2.fromOffset(10,4),
+BackgroundTransparency=1,TextXAlignment=Enum.TextXAlignment.Left,
+TextColor3=W,Font=Enum.Font.GothamMedium,TextSize=13},row)
+local function btn(t,x)
+local b=mk("TextButton",{Size=UDim2.fromOffset(28,26),Position=UDim2.fromOffset(x,30),
+BackgroundColor3=C(100,70,220),Text=t,TextColor3=W,
+Font=GB,TextSize=16},row)
+rnd(b,6)
+return b
+end
+local minus,plus=btn("-",10),btn("+",236)
+local track=mk("Frame",{Size=UDim2.new(1,-120,0,8),Position=UDim2.fromOffset(46,39),
+BackgroundColor3=C(50,40,90),Active=true},row)
+rnd(track,4)
+local fill=mk("Frame",{BackgroundColor3=C(150,110,255)},track)
+rnd(fill,4)
+local knob=mk("Frame",{Size=UDim2.fromOffset(16,16),AnchorPoint=Vector2.new(0.5,0.5),
+BackgroundColor3=W},track)
+rnd(knob,8)
+local function paint()
+local r=(State[key] - minV)/(maxV - minV)
+fill.Size=UDim2.new(r,0,1,0)
+knob.Position=UDim2.new(r,0,0.5,0)
+lb.Text=text .. ": " .. fmt(State[key])
+end
+paint()
+local function setVal(v)
+State[key]=math.clamp(math.floor(v/stp+0.5)*stp,minV,maxV)
+paint()
+if onChange then onChange() end
+end
+minus.MouseButton1Click:Connect(function() setVal(State[key] - stp) end)
+plus.MouseButton1Click:Connect(function() setVal(State[key]+stp) end)
+local function fromX(x)
+setVal(minV+(maxV - minV)*math.clamp((x - track.AbsolutePosition.X)/track.AbsoluteSize.X,0,1))
+end
+track.InputBegan:Connect(function(i)
+local t=i.UserInputType
+if t~=Enum.UserInputType.MouseButton1 and t~=Enum.UserInputType.Touch then return end
+list.ScrollingEnabled=false
+fromX(i.Position.X)
+local c=UIS.InputChanged:Connect(function(j)
+if j.UserInputType==Enum.UserInputType.Touch or j.UserInputType==Enum.UserInputType.MouseMovement then
+fromX(j.Position.X)
+end
+end)
+local e
+e=i.Changed:Connect(function()
+if i.UserInputState==Enum.UserInputState.End then
+c:Disconnect(); e:Disconnect()
+list.ScrollingEnabled=true
+end
+end)
+end)
+return setVal
+end
+addToggle("ESP Killer (Merah)","ESPKiller")
+addToggle("ESP Survi (Biru)","ESPSurvi")
+addToggle("ESP Generator (Kuning/Hijau)","ESPGen")
+addToggle("Full Terang","FullBright",setFB)
+addToggle("Kamera Tinggi","CamUp",applyCam)
+addSlider("Tinggi Kamera","CamHeight",0,15,0.5,function(v) return string.format("%.1f stud",v) end,applyCam)
+addToggle("Anti Stun","AntiStun")
+addToggle("Anti Slow","AntiSlow")
+addSlider("Min. Kecepatan","MinSpeed",8,40,1,tostring)
+addToggle("Reso/Layar Gepeng","Stretch",setStretch)
+addSlider("Tingkat Gepeng","StretchVal",0.3,1,0.05)
+local function unlock()
+if box.Text==PASSWORD then
+UI.unlocked=true
+lock.Visible=false
+main.Visible=true
+else
+err.Text="Password salah!"
+box.Text=""
+end
+end
+enter.MouseButton1Click:Connect(unlock)
+box.FocusLost:Connect(function(ep) if ep then unlock() end end)
+if UI.unlocked then lock.Visible=false; main.Visible=true end
+return gui
+end
+local gui=buildGui()
+task.spawn(function()
+while true do
+task.wait(0.5)
+if not PG.Parent then PG=LP:FindFirstChildOfClass("PlayerGui") or PG end
+if not gui or gui.Parent~=PG then
+local ok=gui and pcall(function() gui.Parent=PG end) and gui.Parent==PG
+if not ok then gui=buildGui() end
+end
+if gui.Enabled==false then gui.Enabled=true end
+end
+end)
