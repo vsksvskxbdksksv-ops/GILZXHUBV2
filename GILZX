@@ -1,0 +1,652 @@
+-- GILZX HUB v9 | LocalScript
+-- Letakkan di: StarterPlayer > StarterPlayerScripts
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local Lighting = game:GetService("Lighting")
+
+local LP = Players.LocalPlayer
+local PG = LP:WaitForChild("PlayerGui")
+local PASSWORD = "GILZXHUB"
+
+---------------------------------------------------------------
+-- PENGATURAN (sesuaikan dengan game kamu)
+---------------------------------------------------------------
+local KILLER_NAMES   = {"killer"}
+local SURVIVOR_NAMES = {"survivor", "survi"}
+local GENERATOR_KEYWORD = "generator"
+local GEN_MAX = 100
+local GEN_PROGRESS_NAMES = {"progress", "percent", "repair"}
+local GEN_DONE_NAMES = {"completed", "done", "repaired", "finished"}
+local GEN_EXCLUDE = {"speed", "rate", "time", "cooldown", "skill", "multiplier"}
+local MAX_WORDS = {"max", "total", "goal", "required", "need"}
+local BAD_WORDS = {"player", "count", "user", "worker", "people", "num", "amount", "repairing", "level"}
+local GEN_VALUE_NAME = nil   -- isi nama persis untuk memaksa, contoh: "Progress"
+local GEN_SCALE = "auto"     -- "auto", 1 (nilai 0-1), atau 100 (nilai 0-GEN_MAX)
+local GEN_LABEL_UP = 1.5     -- tinggi tulisan di atas generator (0 = tepat di tengah badan generator)
+local DEBUG_GEN = false
+
+local COLOR_KILLER = Color3.fromRGB(255, 0, 0)
+local COLOR_SURVI  = Color3.fromRGB(0, 120, 255)
+local COLOR_GEN    = Color3.fromRGB(255, 220, 0)
+local COLOR_GEN_OK = Color3.fromRGB(0, 255, 60)
+
+---------------------------------------------------------------
+-- STATE (bertahan walau GUI dibuat ulang)
+---------------------------------------------------------------
+local State = {
+	ESPKiller = false, ESPSurvi = false, ESPGen = false,
+	FullBright = false,
+	Stretch = false, StretchVal = 0.75,
+	CamUp = false, CamHeight = 4,
+}
+local UIState = {
+	unlocked = false,
+	panelOpen = false,
+	panelPos = UDim2.new(0.5, -150, 0.5, -215),
+	logoPos = UDim2.new(0, 15, 0.5, -25),
+}
+
+---------------------------------------------------------------
+-- UTILITAS ROLE
+---------------------------------------------------------------
+local function matchAny(text, list)
+	text = string.lower(tostring(text or ""))
+	for _, w in ipairs(list) do
+		if string.find(text, w, 1, true) then return true end
+	end
+	return false
+end
+
+local function getRoleText(plr)
+	local t = plr.Team and plr.Team.Name or ""
+	local a = plr:GetAttribute("Role") or ""
+	local c = plr.Character and plr.Character:GetAttribute("Role") or ""
+	return t .. " " .. tostring(a) .. " " .. tostring(c)
+end
+
+local function isKiller(plr)
+	return matchAny(getRoleText(plr), KILLER_NAMES)
+end
+
+local function isSurvivor(plr)
+	local r = getRoleText(plr)
+	if matchAny(r, KILLER_NAMES) then return false end
+	return matchAny(r, SURVIVOR_NAMES)
+end
+
+---------------------------------------------------------------
+-- ESP
+---------------------------------------------------------------
+local highlights = {}
+
+local function setHighlight(target, color, on)
+	local hl = highlights[target]
+	if on then
+		if not hl or hl.Parent == nil then
+			hl = Instance.new("Highlight")
+			hl.Name = "GILZX_ESP"
+			hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+			hl.FillTransparency = 0.45
+			hl.OutlineTransparency = 0
+			hl.Adornee = target
+			hl.Parent = target
+			highlights[target] = hl
+		end
+		hl.FillColor = color
+		hl.OutlineColor = color
+	elseif hl then
+		hl:Destroy()
+		highlights[target] = nil
+	end
+end
+
+---------------------------------------------------------------
+-- DETEKSI GENERATOR & PROGRESS
+---------------------------------------------------------------
+local function isGenName(name)
+	local low = string.lower(name)
+	if string.find(low, GENERATOR_KEYWORD, 1, true) then return true end
+	if low == "gen" then return true end
+	return string.match(low, "^gen[%d_%s%-]") ~= nil
+end
+
+local function collectNumbers(model)
+	local list = {}
+	for attr, val in pairs(model:GetAttributes()) do
+		if type(val) == "number" then
+			table.insert(list, {name = attr, val = val, path = "Attribute"})
+		end
+	end
+	for _, d in ipairs(model:GetDescendants()) do
+		for attr, val in pairs(d:GetAttributes()) do
+			if type(val) == "number" then
+				table.insert(list, {name = attr, val = val, path = d:GetFullName() .. " [Attribute]"})
+			end
+		end
+		if d:IsA("NumberValue") or d:IsA("IntValue") then
+			table.insert(list, {name = d.Name, val = d.Value, path = d:GetFullName()})
+		end
+	end
+	return list
+end
+
+local function textPercent(model)
+	for _, d in ipairs(model:GetDescendants()) do
+		if d:IsA("TextLabel") or d:IsA("TextBox") or d:IsA("TextButton") then
+			local num = string.match(d.Text, "(%d+%.?%d*)%s*%%")
+			if num then return tonumber(num) end
+		end
+	end
+	return nil
+end
+
+local function barPercent(model)
+	for _, d in ipairs(model:GetDescendants()) do
+		if d:IsA("GuiObject") and string.find(string.lower(d.Name), "fill", 1, true) then
+			local s = d.Size.X.Scale
+			if s >= 0 and s <= 1 and d.Size.X.Offset == 0 then
+				return s * 100
+			end
+		end
+	end
+	return nil
+end
+
+local fracSeen = {} -- generator yang nilainya terbukti skala 0-1
+
+-- Mengembalikan: persen (0-100) atau nil, nama angka yang dipakai, nilainya
+local function getGenPercent(model)
+	local nums = collectNumbers(model)
+	local best, bestScore, maxv
+	local forced = GEN_VALUE_NAME and string.lower(GEN_VALUE_NAME) or nil
+
+	for _, n in ipairs(nums) do
+		local low = string.lower(n.name)
+		if matchAny(low, MAX_WORDS) then
+			maxv = n.val
+		elseif forced and low == forced then
+			best, bestScore = n, 100
+		elseif not matchAny(low, GEN_EXCLUDE) and not matchAny(low, BAD_WORDS) then
+			local score = 0
+			if matchAny(low, {"progress", "percent"}) then
+				score = 3
+			elseif matchAny(low, GEN_PROGRESS_NAMES) then
+				score = 1
+			end
+			if score > 0 and (not best or score > bestScore
+				or (score == bestScore and n.val > best.val)) then
+				best, bestScore = n, score
+			end
+		end
+	end
+
+	-- cadangan: kalau cuma ada satu angka yang masuk akal, anggap itu progress
+	if not best then
+		local cands = {}
+		for _, n in ipairs(nums) do
+			local low = string.lower(n.name)
+			if not matchAny(low, GEN_EXCLUDE) and not matchAny(low, MAX_WORDS)
+				and not matchAny(low, BAD_WORDS) then
+				table.insert(cands, n)
+			end
+		end
+		if #cands == 1 then best = cands[1] end
+	end
+
+	if best then
+		local cur = best.val
+		local pct
+		if maxv and maxv > 0 then
+			pct = cur / maxv * 100
+		elseif GEN_SCALE == 1 then
+			pct = cur * 100
+		elseif GEN_SCALE == 100 then
+			pct = cur / GEN_MAX * 100
+		else
+			if cur > 0 and cur < 1 then fracSeen[model] = true end
+			if fracSeen[model] and cur <= 1 then
+				pct = cur * 100
+			else
+				pct = cur / GEN_MAX * 100
+			end
+		end
+		return math.clamp(math.floor(pct + 0.5), 0, 100), best.name, best.val
+	end
+
+	local t = textPercent(model)
+	if t then return math.clamp(math.floor(t + 0.5), 0, 100), "(teks %)", t end
+	local b = barPercent(model)
+	if b then return math.clamp(math.floor(b + 0.5), 0, 100), "(bar Fill)", b end
+	return nil
+end
+
+local function genProgressDone(model)
+	for _, n in ipairs(GEN_DONE_NAMES) do
+		for attr, val in pairs(model:GetAttributes()) do
+			if string.lower(attr) == n and val == true then return true end
+		end
+		for _, d in ipairs(model:GetDescendants()) do
+			if d:IsA("BoolValue") and string.lower(d.Name) == n and d.Value then return true end
+		end
+	end
+	local p = getGenPercent(model)
+	return p ~= nil and p >= 100
+end
+
+local debugged = {}
+local function debugGen(model)
+	if not DEBUG_GEN or debugged[model] then return end
+	debugged[model] = true
+	print("=== GILZX DEBUG: " .. model:GetFullName() .. " ===")
+	for _, n in ipairs(collectNumbers(model)) do
+		print(string.format("  %s = %s   (%s)", n.name, tostring(n.val), n.path))
+	end
+end
+
+---------------------------------------------------------------
+-- TULISAN "PROSES GEN" (tepat di tengah generator)
+---------------------------------------------------------------
+local genLabels = {}
+
+local function getAdornee(model)
+	if model:IsA("BasePart") then return model end
+	if model:IsA("Model") and model.PrimaryPart then return model.PrimaryPart end
+	return model:FindFirstChildWhichIsA("BasePart", true)
+end
+
+-- Titik tengah generator + tinggi totalnya
+local function getCenter(model)
+	if model:IsA("BasePart") then
+		return model.Position, model.Size.Y
+	end
+	if model:IsA("Model") then
+		local ok, cf, size = pcall(function() return model:GetBoundingBox() end)
+		if ok and cf then return cf.Position, size.Y end
+	end
+	local p = getAdornee(model)
+	if p then return p.Position, p.Size.Y end
+	return nil
+end
+
+local function setGenLabel(model, on, percent, done)
+	local entry = genLabels[model]
+	if on then
+		if not entry or not entry.gui.Parent then
+			local adornee = getAdornee(model)
+			if not adornee then return end
+			local bb = Instance.new("BillboardGui")
+			bb.Name = "GILZX_GENTEXT"
+			bb.Adornee = adornee
+			bb.Size = UDim2.fromOffset(120, 14)
+			bb.AlwaysOnTop = true
+			bb.LightInfluence = 0
+			bb.Parent = adornee
+			local lb = Instance.new("TextLabel")
+			lb.Size = UDim2.fromScale(1, 1)
+			lb.BackgroundTransparency = 1
+			lb.Font = Enum.Font.GothamBold
+			lb.TextSize = 10
+			lb.TextXAlignment = Enum.TextXAlignment.Center
+			lb.TextYAlignment = Enum.TextYAlignment.Center
+			lb.TextStrokeTransparency = 0.4
+			lb.Parent = bb
+			entry = {gui = bb, label = lb, adornee = adornee}
+			genLabels[model] = entry
+		end
+
+		-- pusatkan ke tengah generator (bukan ke part tempat tulisan menempel)
+		local center, height = getCenter(model)
+		if center then
+			local offset = (center - entry.adornee.Position) + Vector3.new(0, height / 2 + GEN_LABEL_UP, 0)
+			entry.gui.StudsOffsetWorldSpace = offset
+		end
+
+		if done then
+			entry.label.Text = "Proses Gen: SELESAI"
+			entry.label.TextColor3 = COLOR_GEN_OK
+		else
+			entry.label.Text = percent and ("Proses Gen: " .. percent .. "%") or "Proses Gen: ..."
+			entry.label.TextColor3 = COLOR_GEN
+		end
+	elseif entry then
+		entry.gui:Destroy()
+		genLabels[model] = nil
+	end
+end
+
+local generators = {}
+local function scanGenerators()
+	local found, set = {}, {}
+	for _, d in ipairs(workspace:GetDescendants()) do
+		if (d:IsA("Model") or d:IsA("BasePart")) and isGenName(d.Name) then
+			local childGens = 0
+			for _, c in ipairs(d:GetChildren()) do
+				if c:IsA("Model") and isGenName(c.Name) then childGens += 1 end
+			end
+			if childGens < 2 then
+				table.insert(found, d)
+				set[d] = true
+			end
+		end
+	end
+	local result = {}
+	for _, d in ipairs(found) do
+		local nested = false
+		local p = d.Parent
+		while p do
+			if set[p] then nested = true break end
+			p = p.Parent
+		end
+		if not nested then table.insert(result, d) end
+	end
+	generators = result
+end
+
+-- Laporan untuk pengecekan (ditampilkan di panel)
+local function buildReport()
+	local out = {}
+	scanGenerators()
+	table.insert(out, "Generator terdeteksi: " .. #generators)
+	for i, g in ipairs(generators) do
+		if i > 6 then
+			table.insert(out, "... dan " .. (#generators - 6) .. " lagi")
+			break
+		end
+		table.insert(out, "")
+		table.insert(out, "[" .. i .. "] " .. g:GetFullName() .. " (" .. g.ClassName .. ")")
+		for attr, val in pairs(g:GetAttributes()) do
+			table.insert(out, "   Attr " .. attr .. " = " .. tostring(val))
+		end
+		local shown = 0
+		for _, d in ipairs(g:GetDescendants()) do
+			if d:IsA("ValueBase") then
+				shown += 1
+				if shown <= 14 then
+					table.insert(out, "   " .. d.ClassName .. " " .. d.Name .. " = " .. tostring(d.Value))
+				end
+			end
+		end
+		local names = {}
+		for k, d in ipairs(g:GetDescendants()) do
+			if k > 18 then break end
+			table.insert(names, d.Name .. ":" .. d.ClassName)
+		end
+		table.insert(out, "   Isi: " .. table.concat(names, ", "))
+		local p, nm, v = getGenPercent(g)
+		table.insert(out, "   >> persen terbaca: " .. tostring(p))
+		table.insert(out, "   >> angka yang dipakai: " .. tostring(nm) .. " = " .. tostring(v))
+	end
+	if #generators == 0 then
+		table.insert(out, "")
+		table.insert(out, "Tidak ada yang cocok. Kandidat bernama 'gen':")
+		local c = 0
+		for _, d in ipairs(workspace:GetDescendants()) do
+			if string.find(string.lower(d.Name), "gen", 1, true)
+				and (d:IsA("Model") or d:IsA("BasePart") or d:IsA("Folder")) then
+				c += 1
+				if c > 15 then break end
+				table.insert(out, "   " .. d:GetFullName() .. " (" .. d.ClassName .. ")")
+			end
+		end
+		table.insert(out, "")
+		table.insert(out, "Isi langsung Workspace:")
+		for k, ch in ipairs(workspace:GetChildren()) do
+			if k > 25 then break end
+			table.insert(out, "   " .. ch.Name .. " (" .. ch.ClassName .. ")")
+		end
+	end
+	local text = table.concat(out, "\n")
+	print("=== GILZX LAPORAN ===\n" .. text)
+	return text
+end
+
+local function updateESP()
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LP and plr.Character then
+			local k = isKiller(plr)
+			setHighlight(plr.Character, k and COLOR_KILLER or COLOR_SURVI,
+				(k and State.ESPKiller) or ((not k) and State.ESPSurvi and isSurvivor(plr)))
+		end
+	end
+	for _, g in ipairs(generators) do
+		if g.Parent then
+			debugGen(g)
+			local pct = getGenPercent(g)
+			local done = genProgressDone(g)
+			setHighlight(g, done and COLOR_GEN_OK or COLOR_GEN, State.ESPGen)
+			setGenLabel(g, State.ESPGen, pct, done)
+		end
+	end
+	for t, hl in pairs(highlights) do
+		if not t.Parent then hl:Destroy(); highlights[t] = nil end
+	end
+	for m, e in pairs(genLabels) do
+		if not m.Parent or not e.gui.Parent then
+			e.gui:Destroy()
+			genLabels[m] = nil
+		end
+	end
+end
+
+task.spawn(function()
+	local n = 0
+	while true do
+		if n % 10 == 0 then pcall(scanGenerators) end
+		pcall(updateESP)
+		n += 1
+		task.wait(0.3)
+	end
+end)
+
+---------------------------------------------------------------
+-- FULL TERANG
+---------------------------------------------------------------
+local origLight = {
+	Brightness = Lighting.Brightness, ClockTime = Lighting.ClockTime,
+	FogEnd = Lighting.FogEnd, GlobalShadows = Lighting.GlobalShadows,
+	Ambient = Lighting.Ambient, OutdoorAmbient = Lighting.OutdoorAmbient,
+}
+RunService.RenderStepped:Connect(function()
+	if State.FullBright then
+		Lighting.Brightness = 2
+		Lighting.ClockTime = 14
+		Lighting.FogEnd = 1e6
+		Lighting.GlobalShadows = false
+		Lighting.Ambient = Color3.new(1, 1, 1)
+		Lighting.OutdoorAmbient = Color3.new(1, 1, 1)
+	end
+end)
+local function restoreLight()
+	for k, v in pairs(origLight) do Lighting[k] = v end
+end
+
+---------------------------------------------------------------
+-- FITUR RESO / LAYAR GEPENG
+---------------------------------------------------------------
+local stretchOrig = nil
+
+RunService:UnbindFromRenderStep("GILZX_STRETCH_PRE")
+RunService:BindToRenderStep("GILZX_STRETCH_PRE", Enum.RenderPriority.First.Value, function()
+	local cam = workspace.CurrentCamera
+	if stretchOrig and cam then
+		cam.CFrame = stretchOrig
+	end
+	stretchOrig = nil
+end)
+
+RunService:UnbindFromRenderStep("GILZX_STRETCH")
+RunService:BindToRenderStep("GILZX_STRETCH", Enum.RenderPriority.Last.Value, function()
+	if not State.Stretch then return end
+	local cam = workspace.CurrentCamera
+	if not cam then return end
+	stretchOrig = cam.CFrame
+	cam.CFrame = stretchOrig * CFrame.new(0, 0, 0,
+		1, 0, 0,
+		0, State.StretchVal, 0,
+		0, 0, 1)
+end)
+
+---------------------------------------------------------------
+-- KAMERA TINGGI
+---------------------------------------------------------------
+local camApplied = false
+RunService.RenderStepped:Connect(function()
+	local ch = LP.Character
+	local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+	if not hum then return end
+	if State.CamUp then
+		hum.CameraOffset = Vector3.new(0, State.CamHeight, 0)
+		camApplied = true
+	elseif camApplied then
+		hum.CameraOffset = Vector3.new(0, 0, 0)
+		camApplied = false
+	end
+end)
+
+---------------------------------------------------------------
+-- UI
+---------------------------------------------------------------
+local function corner(obj, r)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, r or 8)
+	c.Parent = obj
+end
+
+local function makeDraggable(handle, target, onClick, onMoved)
+	local dragging, moved, tracked, startPos, startTouch, offset =
+		false, false, nil, nil, nil, Vector2.zero
+
+	handle.InputBegan:Connect(function(i)
+		local t = i.UserInputType
+		if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then
+			dragging, moved, tracked = true, false, i
+			startPos = target.Position
+			startTouch = Vector2.new(i.Position.X, i.Position.Y)
+			offset = Vector2.zero
+			local c
+			c = i.Changed:Connect(function()
+				if i.UserInputState == Enum.UserInputState.End then
+					c:Disconnect()
+					dragging = false
+					if not moved and onClick then onClick() end
+				end
+			end)
+		end
+	end)
+
+	UIS.InputChanged:Connect(function(i)
+		if not dragging then return end
+		local t = i.UserInputType
+		local d
+		if t == Enum.UserInputType.Touch then
+			if i ~= tracked then return end
+			d = Vector2.new(i.Position.X, i.Position.Y) - startTouch
+		elseif t == Enum.UserInputType.MouseMovement then
+			offset += Vector2.new(i.Delta.X, i.Delta.Y)
+			d = offset
+		else
+			return
+		end
+		if d.Magnitude > 6 then moved = true end
+		if moved then
+			target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X,
+				startPos.Y.Scale, startPos.Y.Offset + d.Y)
+			if onMoved then onMoved(target.Position) end
+		end
+	end)
+end
+
+local function buildGui()
+	local gui = Instance.new("ScreenGui")
+	gui.Name = "GILZXHUB_GUI"
+	gui.ResetOnSpawn = false
+	gui.IgnoreGuiInset = true
+	gui.DisplayOrder = 2147483647
+	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	gui.Parent = PG
+
+	-- Logo (buka/tutup, bisa digeser)
+	local logo = Instance.new("TextButton")
+	logo.Size = UDim2.fromOffset(52, 52)
+	logo.Position = UIState.logoPos
+	logo.BackgroundColor3 = Color3.fromRGB(70, 30, 140)
+	logo.Text = "G"
+	logo.TextColor3 = Color3.new(1, 1, 1)
+	logo.Font = Enum.Font.GothamBlack
+	logo.TextSize = 26
+	logo.AutoButtonColor = false
+	logo.Active = true
+	logo.ZIndex = 20
+	logo.Parent = gui
+	corner(logo, 26)
+	local ls = Instance.new("UIStroke", logo)
+	ls.Color = Color3.fromRGB(120, 200, 255)
+	ls.Thickness = 2
+
+	-- Panel
+	local panel = Instance.new("Frame")
+	panel.Size = UDim2.fromOffset(300, 470)
+	panel.Position = UIState.panelPos
+	panel.BackgroundColor3 = Color3.fromRGB(15, 12, 28)
+	panel.Visible = UIState.panelOpen
+	panel.Active = true
+	panel.Parent = gui
+	corner(panel, 12)
+	local ps = Instance.new("UIStroke", panel)
+	ps.Color = Color3.fromRGB(120, 90, 255)
+	ps.Thickness = 2
+
+	-- Title bar
+	local title = Instance.new("TextButton")
+	title.Size = UDim2.new(1, 0, 0, 40)
+	title.BackgroundColor3 = Color3.fromRGB(35, 20, 80)
+	title.Text = "  GILZX HUB  (geser di sini)"
+	title.TextXAlignment = Enum.TextXAlignment.Left
+	title.TextColor3 = Color3.new(1, 1, 1)
+	title.Font = Enum.Font.GothamBold
+	title.TextSize = 15
+	title.AutoButtonColor = false
+	title.Active = true
+	title.Parent = panel
+	corner(title, 12)
+
+	local close = Instance.new("TextButton")
+	close.Size = UDim2.fromOffset(30, 30)
+	close.Position = UDim2.new(1, -35, 0, 5)
+	close.BackgroundColor3 = Color3.fromRGB(200, 50, 70)
+	close.Text = "X"
+	close.TextColor3 = Color3.new(1, 1, 1)
+	close.Font = Enum.Font.GothamBold
+	close.TextSize = 14
+	close.ZIndex = 5
+	close.Parent = title
+	corner(close, 6)
+	close.MouseButton1Click:Connect(function()
+		panel.Visible = false
+		UIState.panelOpen = false
+	end)
+
+	makeDraggable(title, panel, nil, function(p) UIState.panelPos = p end)
+	makeDraggable(logo, logo, function()
+		panel.Visible = not panel.Visible
+		UIState.panelOpen = panel.Visible
+	end, function(p) UIState.logoPos = p end)
+
+	-- Jendela laporan generator
+	local report = Instance.new("Frame")
+	report.Size = UDim2.fromOffset(330, 300)
+	report.Position = UDim2.new(0.5, -165, 0.5, -150)
+	report.BackgroundColor3 = Color3.fromRGB(10, 10, 20)
+	report.Visible = false
+	report.Active = true
+	report.ZIndex = 50
+	report.Parent = gui
+	corner(report, 10)
+	local rs = Instance.new("UIStroke", report)
+	rs.Color = Color3.fromRGB(255, 220, 0)
+	rs.Thickness = 2
+
+	local rtitle = Instance.new("TextLabel")
