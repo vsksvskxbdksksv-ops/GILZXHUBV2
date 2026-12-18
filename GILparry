@@ -1,0 +1,126 @@
+-- GILZX AUTO PARRY (add-on terpisah) | LocalScript / loadstring
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local LP = Players.LocalPlayer
+local PG = LP:WaitForChild("PlayerGui")
+
+---------------- PENGATURAN ----------------
+local KILLER = {"killer"}                 -- nama Team / nilai Role untuk killer
+local PARRY_RANGE = 12                    -- jarak killer (stud) yang dianggap berbahaya
+local PARRY_ANIM = {"attack", "swing", "slash", "hit", "punch", "stab"} -- kata di nama/ID animasi serangan
+local PARRY_FACING = 0.3                  -- killer harus menghadap kamu (0 = bebas, 1 = tepat lurus)
+local PARRY_DELAY = 0                     -- tunda (detik) setelah serangan terdeteksi
+local PARRY_COOLDOWN = 1                  -- jeda minimal antar parry (detik)
+local DEBUG = true                        -- cetak nama animasi killer ke Output (F9)
+
+local function DoParry()
+	-- ISI dengan aksi parry di game-mu. Contoh:
+	-- game.ReplicatedStorage.Remotes.Parry:FireServer()
+	print("[GILZX] Serangan killer terdeteksi - isi fungsi DoParry() dengan aksi parry game-mu")
+end
+
+---------------- DETEKSI ----------------
+local function has(t, list)
+	t = string.lower(tostring(t or ""))
+	for _, w in ipairs(list) do
+		if string.find(t, w, 1, true) then return true end
+	end
+	return false
+end
+local function isK(p)
+	local t = p.Team and p.Team.Name or ""
+	local a = p:GetAttribute("Role") or ""
+	local c = p.Character and p.Character:GetAttribute("Role") or ""
+	return has(t .. " " .. tostring(a) .. " " .. tostring(c), KILLER)
+end
+
+local on = false
+local seen = setmetatable({}, {__mode = "k"})
+local logged = setmetatable({}, {__mode = "k"})
+local last = 0
+
+local function check()
+	local me = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+	if not me then return end
+	for _, p in ipairs(Players:GetPlayers()) do
+		local ch = p ~= LP and p.Character
+		local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+		if hrp and isK(p) then
+			local d = me.Position - hrp.Position
+			if d.Magnitude <= PARRY_RANGE and hrp.CFrame.LookVector:Dot(d.Unit) >= PARRY_FACING then
+				local an = ch:FindFirstChildWhichIsA("Animator", true)
+				if an then
+					for _, t in ipairs(an:GetPlayingAnimationTracks()) do
+						local n = t.Name .. " " .. (t.Animation and t.Animation.AnimationId or "")
+						if DEBUG and not logged[t] then
+							logged[t] = true
+							print("[GILZX] animasi killer:", n)
+						end
+						if not seen[t] and t.TimePosition < 0.4 and has(n, PARRY_ANIM) then
+							seen[t] = true
+							if os.clock() - last >= PARRY_COOLDOWN then
+								last = os.clock()
+								task.delay(PARRY_DELAY, DoParry)
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+end
+
+task.spawn(function()
+	while true do
+		task.wait(0.05)
+		if on then pcall(check) end
+	end
+end)
+
+---------------- TOMBOL ON/OFF ----------------
+local old = PG:FindFirstChild("GILZX_PARRY")
+if old then old:Destroy() end
+local gui = Instance.new("ScreenGui")
+gui.Name = "GILZX_PARRY"
+gui.ResetOnSpawn = false
+gui.DisplayOrder = 2147483646
+gui.Parent = PG
+local btn = Instance.new("TextButton")
+btn.Size = UDim2.fromOffset(92, 30)
+btn.Position = UDim2.new(0, 15, 0.5, 40)
+btn.BackgroundColor3 = Color3.fromRGB(170, 50, 60)
+btn.Text = "PARRY: OFF"
+btn.TextColor3 = Color3.new(1, 1, 1)
+btn.Font = Enum.Font.GothamBold
+btn.TextSize = 12
+btn.AutoButtonColor = false
+btn.Parent = gui
+Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
+
+btn.InputBegan:Connect(function(i)
+	local t = i.UserInputType
+	if t ~= Enum.UserInputType.MouseButton1 and t ~= Enum.UserInputType.Touch then return end
+	local moved = false
+	local sp = btn.Position
+	local st = Vector2.new(i.Position.X, i.Position.Y)
+	local conn = UIS.InputChanged:Connect(function(j)
+		if j.UserInputType == Enum.UserInputType.Touch or j.UserInputType == Enum.UserInputType.MouseMovement then
+			local d = Vector2.new(j.Position.X, j.Position.Y) - st
+			if d.Magnitude > 6 then moved = true end
+			if moved then
+				btn.Position = UDim2.new(sp.X.Scale, sp.X.Offset + d.X, sp.Y.Scale, sp.Y.Offset + d.Y)
+			end
+		end
+	end)
+	local c2
+	c2 = i.Changed:Connect(function()
+		if i.UserInputState == Enum.UserInputState.End then
+			conn:Disconnect(); c2:Disconnect()
+			if not moved then
+				on = not on
+				btn.Text = on and "PARRY: ON" or "PARRY: OFF"
+				btn.BackgroundColor3 = on and Color3.fromRGB(40, 170, 80) or Color3.fromRGB(170, 50, 60)
+			end
+		end
+	end)
+end)
